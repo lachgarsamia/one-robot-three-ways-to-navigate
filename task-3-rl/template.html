@@ -1,0 +1,124 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Navigation Lab · Navigation</title>
+<style>
+*{box-sizing:border-box}body{background:#091520;color:#ebf5fa;font:15px system-ui;margin:4vh auto;max-width:1190px;padding:0 3%}small{letter-spacing:2px;color:#65e6cc;font-weight:700}h1{font-size:clamp(26px,4vw,42px);margin:8px 0 20px}main{display:grid;grid-template-columns:1fr 255px;gap:22px}canvas{width:100%;border:1px solid #426075;border-radius:12px;cursor:crosshair}aside{background:#112331;padding:18px;border-radius:12px}select,button{background:#1a3446;border:1px solid #345366;color:white;cursor:pointer;font:inherit;border-radius:7px;padding:9px;margin:3px 1px}select{width:100%;margin:8px 0 14px}button:hover{border-color:#65e6cc}#play{background:#63e4c6;color:#06271f;font-weight:700;min-width:90px}p,label{color:#abc3d1;line-height:1.6}b{color:#72ead1}strong{font-size:21px}section{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0}#stats{line-height:2.1;font-variant-numeric:tabular-nums}#stats span{float:right}input{accent-color:#63e4c6}@media(max-width:800px){main{grid-template-columns:1fr}}
+</style>
+<small>ROBOTICS &nbsp; / &nbsp; TASK 03</small><h1>Navigation lab · 02</h1>
+<main><div><canvas width="1080" height="720" id="map"></canvas>
+<section><button id="play">Run</button><button id="step">Step</button><button id="restart">Reset</button><button id="next">Next map →</button><label><input id="rays" type="checkbox" checked> LiDAR</label><label><input id="fast" type="checkbox"> 4× speed</label></section>
+<section><button id="maze">Slalom</button><button id="trap">Dead end</button><button id="compare">Compare all</button><label><input type="checkbox" id="ref" checked> A* reference</label></section>
+<div id="report"></div><p id="note">Click the map to move the gold destination. Press Run to start.</p><p><b>Mint</b> shows the actual drive. The dashed violet line is a grid route with full map access. PPO sees only simulated ranges, motion and the relative goal.</p></div>
+<aside><small id="title"></small><select id="policy"><option>Trained PPO</option><option>Before training</option><option>A* · known map</option></select><label>Map editing</label><select id="edit"><option>Move goal</option><option>Move robot</option><option>Add obstacle</option><option>Remove obstacle</option><option>Draw wall · two clicks</option></select>
+<label>Virtual range noise</label><select id="noise"><option>Ideal</option><option>±5 cm</option><option>±15 cm</option></select><strong id="status"></strong><div id="stats"></div>
+<p>36 rays · 3 m range<br>6 × 4 m arena · 0.5 m grid<br>10 decisions per second</p><button id="clear">Clear obstacles</button></aside></main>
+<script>
+const [trained,initial,maps]=__DATA__, $=id=>document.getElementById(id),C=$('map'),ctx=C.getContext('2d'),{sin,cos,hypot,atan2,max,min,tanh,sqrt,PI}=Math;
+let index=0,layout,s,trail,running,end,dist,steps;
+let route=[],cursor=0,anchor=null,custom='',routeLength=0;
+function plan(){
+ const grid=.075, margin=.155, {x,y,gx,gy,obs}=layout;
+ let cells=new Map(),queue=[],closed=new Set(),start={x,y,i:0,j:0,g:0,f:0};
+ queue.push(start);cells.set(0,start);
+ while(queue.length){
+  let best=0;for(let i=1;i<queue.length;i++)if(queue[i].f<queue[best].f)best=i;
+  let n=queue.splice(best,1)[0],id=n.i+256*n.j;
+  if(closed.has(id))continue;closed.add(id);
+  if(hypot(n.x-gx,n.y-gy)<.22){
+   let path=[];while(n){path.push([n.x,n.y]);n=n.prev}return path.reverse()
+  }
+  for(let dx of [-1,0,1])for(let dy of [-1,0,1]){
+   let i=n.i+dx,j=n.j+dy,k=i+256*j,X=x+i*grid,Y=y+j*grid,g=n.g+grid*hypot(dx,dy);
+   if(closed.has(k)||cells.get(k)?.g<=g||min(X,Y,6-X,4-Y)<margin)continue;
+   if(obs.some(([a,b,r])=>hypot(a-X,b-Y)<r+margin))continue;
+   let next={i,j,x:X,y:Y,g,f:g+max(0,hypot(X-gx,Y-gy)-.22),prev:n};
+   cells.set(k,next);queue.push(next)
+  }
+ }
+ return []
+}
+function reset(){
+ anchor=null;cursor=0;route=plan();routeLength=route.reduce((t,[x,y],i)=>i?t+hypot(x-route[i-1][0],y-route[i-1][1]):0,0);
+ $('report').textContent='';
+s={...layout,l:0,r:0};trail=[[s.x,s.y]];running=false;steps=dist=0;end='';draw()}
+function load(){custom="";layout=structuredClone(maps[index]);reset()}
+function scan(){
+ let {x,y,a,obs}=s;
+ return Array.from({length:36},(_,j)=>{
+ let t=a+j*PI/18,c=cos(t),h=sin(t),d=min(3,(c>=0?6-x:x)/Math.abs(c),(h>=0?4-y:y)/Math.abs(h));
+ for(let [X,Y,R] of obs){let dx=X-x,dy=Y-y,b=dx*c+dy*h,q=R*R-(dx*h-dy*c)**2;if(b>0&&q>=0)d=min(d,b-sqrt(q))}
+ let hash=Math.sin((steps*37+j+1)*12.9898)*43758.5453;
+ return min(3,max(0,d+[0,.05,.15][$('noise').selectedIndex]*(2*(hash-Math.floor(hash))-1)))})}
+function tick(){
+ if(end)return;
+ let {x,y,gx,gy,a,l,r}=s,b=atan2(gy-y,gx-x)-a,z=scan().map(d=>min(1,max(0,(1.05-d)/.93))),f=max(z[35],z[0],z[1]),L=max(...z.slice(1,6)),R=max(...z.slice(-5));
+ let features=[1,sin(b),cos(b),min(3,hypot(gx-x,gy-y))/3,(r-l)/.4,(r+l)/.9,f,L,R,tanh(8*(R-L))*f,f*sin(b),max(L,R),max(...z.slice(6,12)),max(...z.slice(25,31)),max(...z.slice(12,25))];
+ let w=$('policy').selectedIndex?initial:trained,act=j=>tanh(features.reduce((m,v,i)=>m+v*w[i][j],0)),v=.22+.22*act(0),turn=.2*act(1);
+ if($('policy').selectedIndex===2){
+  if(!route.length){end='No grid route';running=false;return}
+  while(cursor<route.length-1&&hypot(route[cursor][0]-x,route[cursor][1]-y)<.17)cursor++;
+  let [X,Y]=route[cursor],angle=atan2(Y-y,X-x)-a,err=atan2(sin(angle),cos(angle));
+  turn=max(-.2,min(.2,.36*err));v=.38*max(0,cos(err))**4;
+ }
+ s.l+=.6*(max(-.5,min(.5,v-turn))-l);s.r+=.6*(max(-.5,min(.5,v+turn))-r);
+ let da=(s.r-s.l)*.1/.15,ds=(s.r+s.l)*.05;
+ s.x+=ds*cos(a+da/2);s.y+=ds*sin(a+da/2);s.a+=da;dist+=Math.abs(ds);steps++;trail.push([s.x,s.y]);
+ if(min(s.x,6-s.x,s.y,4-s.y)<=.12||s.obs.some(([X,Y,r])=>hypot(s.x-X,s.y-Y)<=r+.12))end='Collision';
+ else if(hypot(gx-s.x,gy-s.y)<.22)end='Goal reached';
+ else if(steps>=260)end='Time limit';
+ if(end)running=false;
+}
+function draw(){
+ let {x,y,a,gx,gy,obs}=s,d=scan(),c=ctx;
+ c.setTransform(180,0,0,-180,0,720);c.fillStyle='#0f2130';c.fillRect(0,0,6,4);
+ function line(x,y,X,Y,color,width=.006){c.strokeStyle=color;c.lineWidth=width;c.beginPath();c.moveTo(x,y);c.lineTo(X,Y);c.stroke()}
+ function disk(x,y,r,color){c.fillStyle=color;c.beginPath();c.arc(x,y,r,0,7);c.fill()}
+ for(let i=0;i<=12;i++){line(i/2,0,i/2,4,'#203748');line(0,i/2,6,i/2,'#203748')}
+ for(let [X,Y,r] of obs){disk(X,Y,r,'#688091');disk(X,Y,r-.012,'#334b60')}
+ disk(gx,gy,.22,'#fac66944');disk(gx,gy,.105,'#fac669');disk(gx,gy,.054,'#172432');
+ if($('rays').checked)d.forEach((v,i)=>{let t=a+i*PI/18,X=x+v*cos(t),Y=y+v*sin(t);line(x,y,X,Y,'#58c9ff60');if(v<3)disk(X,Y,.016,'#91dfff')});
+ if($('ref').checked){c.setLineDash([.04,.025]);for(let j=1;j<route.length;j++)line(...route[j-1],...route[j],'#c6a4ff',.016);c.setLineDash([])}
+ if(anchor)disk(...anchor,.085,'#ff936f');
+ for(let j=1;j<trail.length;j++)line(...trail[j-1],...trail[j],'#66efd0',.022);
+ c.save();c.translate(x,y);c.rotate(a);disk(0,0,.12,'#65e6cc');c.fillStyle='#020c17';for(let y of [-.105,.065])c.fillRect(-.06,y,.12,.04);disk(.084,0,.024,'white');disk(0,0,.044,'#153d4b');c.restore();
+ $('title').textContent=custom||'MAP '+(index+1)+' / 100';$('status').textContent=end||(running?'Navigating':steps?'Paused':'Ready');$('play').textContent=end?'Retry':running?'Pause':'Run';
+ $('stats').innerHTML=[['Time',steps/10,'s'],['Goal distance',hypot(gx-x,gy-y),'m'],['Travelled',dist,'m'],['Grid route',route.length?routeLength:NaN,'m'],['Nearest return',min(...d),'m'],['Left wheel',s.l,'m/s'],['Right wheel',s.r,'m/s']].map(([k,v,u])=>'<div>'+k+'<span>'+(isNaN(v)?'None':v.toFixed(2)+' '+u)+'</span></div>').join('')
+}
+$('play').onclick=()=>{if(end)reset();running=!running;draw()};
+$('next').onclick=()=>{index=(index+1)%maps.length;load()};
+$('step').onclick=()=>{running=false;tick();draw()};
+$('restart').onclick=$('policy').onchange=reset;$('rays').onchange=draw;
+$('clear').onclick=()=>{layout.obs=[];reset()};
+C.onclick=e=>{
+ let rect=C.getBoundingClientRect(),x=6*(e.clientX-rect.left)/rect.width,y=4*(1-(e.clientY-rect.top)/rect.height),m=$('edit').selectedIndex,o=layout,r=[.22,.12,.3,0][m];
+ let blocked=min(x,y,6-x,4-y)<=r||o.obs.some(([X,Y,R])=>hypot(x-X,y-Y)<=R+r)||(m!==0&&hypot(x-o.gx,y-o.gy)<r+.22)||(m!==1&&hypot(x-o.x,y-o.y)<r+.12);
+ if(m===4){
+  if(!anchor){anchor=[x,y];$('note').textContent='Click the other end of the wall.';draw();return}
+  const [a,b]=anchor,n=max(1,Math.ceil(hypot(x-a,y-b)/.06));
+  let wall=Array.from({length:n+1},(_,i)=>[a+(x-a)*i/n,b+(y-b)*i/n,.085]);
+  if(wall.some(([X,Y])=>hypot(X-o.x,Y-o.y)<.21||hypot(X-o.gx,Y-o.gy)<.31)){anchor=null;$('note').textContent='Wall overlaps start or goal. Try again.';draw();return}
+  o.obs.push(...wall)
+ }
+ else if(m===3)o.obs=o.obs.filter(([X,Y,R])=>hypot(x-X,y-Y)>R);
+ else if(blocked){$('note').textContent='Choose a clear spot away from walls, obstacles, start and goal.';return}
+ else if(m===0){o.gx=x;o.gy=y}else if(m===1){o.x=x;o.y=y}else o.obs.push([x,y,r]);
+ $('note').textContent='Layout updated. Run both policies to compare their routes.';reset()
+};
+$('noise').onchange=reset;$('ref').onchange=draw;$('edit').onchange=()=>{anchor=null;draw()};
+function scenario(trap){
+ custom=trap?'DEAD END':'SLALOM';layout={x:.5,y:2,a:0,gx:5.55,gy:2,obs:[]};
+ function wall(x,y,X,Y){let n=Math.ceil(hypot(X-x,Y-y)/.06);for(let i=0;i<=n;i++)layout.obs.push([x+(X-x)*i/n,y+(Y-y)*i/n,.085])}
+ if(trap){wall(1.6,1,3,1);wall(3,1,3,3);wall(3,3,1.6,3)}
+ else{wall(2,0,2,2.25);wall(4,1.75,4,4)}
+ reset()
+}
+$('maze').onclick=()=>scenario(false);$('trap').onclick=()=>scenario(true);
+$('compare').onclick=()=>{
+ let old=$('policy').selectedIndex,rows=[];
+ for(let i=0;i<3;i++){
+  $('policy').selectedIndex=i;reset();while(!end)tick();
+  rows.push('<tr><td>'+['PPO','Initial','A*'][i]+'</td><td>'+end+'</td><td>'+dist.toFixed(2)+' m</td><td>'+(steps/10).toFixed(1)+' s</td></tr>')
+ }
+ $('policy').selectedIndex=old;reset();
+ $('report').innerHTML='<table style="width:100%;text-align:left;line-height:2"><tr><th>Controller</th><th>Outcome</th><th>Driven</th><th>Time</th></tr>'+rows.join('')+'</table>'
+};
+load();setInterval(()=>{if(running){for(let i=0;i<($('fast').checked?4:1);i++)tick();draw()}},100)
+</script>
