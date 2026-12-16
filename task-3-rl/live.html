@@ -1,0 +1,398 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Navigation lab · Live PPO</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:32px 4%;max-width:1400px;background:#09151f;color:#f1f7fb;font:15px/1.5 system-ui;font-variant-numeric:tabular-nums}
+header,nav,.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+small{color:#6de2c4;font-size:12px;font-weight:650;letter-spacing:2px}h1{font-size:clamp(24px,3vw,38px);margin:4px 0 16px;letter-spacing:-1px}
+main{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(320px,1fr);gap:20px;margin:14px 0}
+aside,article,footer{background:#102331;border:1px solid #233b4b;border-radius:16px;padding:20px;min-width:0}
+canvas{width:100%;display:block}#arena{margin:14px 0;border-radius:9px;background:#091a27}
+button,select{font:inherit;color:inherit;background:#1b3648;border:1px solid #335064;border-radius:8px;padding:9px 14px;cursor:pointer}
+button:hover{border-color:#6de2c4}button:disabled{opacity:.45;cursor:default}#trainMap,#start{background:#68e5c6;color:#061e23;font-weight:700}
+p,label,span{color:#acc3d1}b{font-size:19px}strong{color:#6de2c4}p{margin:10px 0 0;font-size:14px}input{accent-color:#6de2c4}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}.metrics b{display:block;font-size:26px}
+#slider{flex:1;min-width:120px}footer .row{margin-top:12px}#msg{color:#f6c475}#chart{margin-top:12px}
+@media(max-width:850px){main{grid-template-columns:1fr}body{padding:14px}aside,article{padding:14px}}
+</style>
+<header><div><small>TASK 03 &nbsp; / &nbsp; NAVIGATION LAB</small><h1>Watch the robot learn</h1></div>
+<nav><select id="speed" aria-label="Simulation speed"><option value="1">1× speed</option><option selected value="6">6× speed</option><option value="24">24× speed</option><option value="120">120× speed</option></select><button id="reset">Reset brain</button><button id="start" disabled>Start training</button></nav></header>
+<main><article><div class="row"><b id="view">Training robot 01</b><strong id="state">Ready</strong></div>
+<div id="fleetPanel" hidden>
+<div class="row"><label><input type="checkbox" id="all" checked> All 64 robots</label>
+<label><input type="checkbox" id="tails" checked> Short trails</label>
+<label>Follow <input id="focus" type="number" value="1" min="1" max="64" style="width:60px;padding:5px;background:#193548;color:white;border:1px solid #507085;border-radius:6px"></label></div>
+<div class="row" style="font-size:13px"><span style="color:#89c9ff">● Exploring</span><strong>● Selected robot</strong><span style="color:#ffca75">● Goal</span><span style="color:#ff887e">● Collision</span><span id="spread"></span></div></div>
+<div id="routes" hidden style="background:#0b1b29;border-radius:10px;padding:12px;margin-top:10px">
+<div class="row"><label style="color:#ffae59"><input id="showBest" type="checkbox" checked> ━ Best of 64<br><b id="bestLength">Waiting for goal</b></label>
+<label style="color:#d5b0ff"><input id="showGrid" type="checkbox" checked> ┄ A* grid<br><b id="aLength">—</b></label>
+<div><span>Length vs A*</span><br><b id="gap">—</b></div>
+<label><input type="checkbox" id="clean"> Routes only</label></div>
+<p id="record"></p>
+<details><summary style="color:#abc3d1;cursor:pointer">How to read the comparison</summary>
+<p>Orange is the shortest successful drive so far, including exploration. Violet is the shortest route on a 5 cm, eight-direction grid. A* sees the whole map. The robot does not. Both use a 12 cm robot radius and a 22 cm goal region. A negative gap is possible because the robot can move off-grid. No grid route means A* could not find a path at this resolution.</p></details></div>
+<canvas id="arena" width="960" height="640"></canvas>
+<nav><button id="edit">Draw map</button><button id="trainMap">Train on this map</button><button id="custom">Test custom map</button></nav>
+<div class="row"><label>New map run <select id="init"><option>From scratch</option><option>From selected checkpoint</option></select></label><span id="active">Random maps</span></div>
+<div id="tools" hidden><div class="row"><select id="tool" aria-label="Drawing tool"><option>Wall</option><option>Obstacle</option><option>Start</option><option>Goal</option><option>Heading</option><option>Erase</option></select><button id="undo">Undo</button><button id="clear">Clear</button></div>
+<p>Drag a wall or click its two ends. Click to place other items. Heading points the robot toward your click. Edits stay on this dashboard when you switch checkpoints.</p></div>
+<div class="row"><span id="clock"></span><span id="reward"></span><label><input type="checkbox" checked id="rays"> Show scan</label></div>
+<p id="msg">Press Start training. The mint trail follows one of 64 robots exploring in parallel.</p></article>
+<aside><div class="row"><small>LIVE TRAINING</small><span id="update">Update 0</span></div>
+<div class="metrics"><div><span>Episodes</span><b id="episodes">0</b></div><div><span>Transitions</span><b id="steps">0</b></div><div><span>Goals reached</span><b id="wins">—</b></div><div><span>Collisions</span><b id="hits">—</b></div></div>
+<div class="row"><strong>Success rate</strong><span style="color:#ffca75" id="mean">Mean return</span></div>
+<canvas id="chart" width="560" height="280"></canvas>
+<p>Rolling results from up to 100 completed training episodes. Each update uses 64 robots × 48 steps. Custom training overlays all 64 runs. Random maps show one robot because the layouts differ.</p></aside></main>
+<footer><div class="row"><b>Test a checkpoint</b><span>Same map, no exploration noise</span></div>
+<div class="row"><select id="map" aria-label="Test map"><option>Map 1</option><option>Map 2</option><option>Map 3</option><option>Map 4</option><option>Map 5</option><option>Custom map</option></select><input aria-label="Checkpoint" id="slider" type="range" min="0" max="0" value="0"><strong id="chosen">Update 0</strong><button id="test">Test run</button><button id="save">Save weights</button></div>
+<p>Testing pauses training. Compare update 0 with a later checkpoint. Resume to keep learning. Reloading starts a fresh session.</p><div class="row"><label>Test policy <select id="source"><option>Checkpoint slider</option></select></label><button id="import">Load saved weights</button><input type="file" accept=".json" hidden id="file"></div></footer>
+<script>
+const $=id=>document.getElementById(id), text=(id,v)=>$(id).textContent=v;
+let token,limit,epoch=0,mode='idle',busy=false,frames=[],trajectory=[],history=[],last,trainTrail=[],trainLast,elapsed=0;
+async function api(path,data={}){
+ const res=await fetch('/'+path,{method:'POST',headers:{'X-Training':'1'},body:JSON.stringify({token,...data})});
+ if(!res.ok)throw Error(res.status===409?'Another tab started a session. Reload to reconnect.':'Training server error');
+ return res.json()
+}
+function controls(){
+ for(let k of ['reset','test','start','save','edit','custom','import','trainMap','init'])$(k).disabled=busy;
+ $('start').disabled=busy||(epoch===limit&&!frames.length&&mode!=='test');
+ text('start',mode==='train'?'Pause':mode==='test'?'Stop test':epoch===limit&&!frames.length?'Completed':epoch?'Resume':'Start training');
+}
+// Independent geometric benchmark. Nothing from the planner goes into PPO.
+function gridRoute({pose,obs}){
+ const [sx,sy,,gx,gy]=pose,step=.05,radius=.12,goal=.22;
+ const objects=obs.map(([x,y,r])=>[x,y,(r+radius)**2]);
+ const queue=[],cost=new Map(),closed=new Set();
+ function push(node){
+  let i=queue.length;
+  queue.push(node);
+  while(i>0){
+   const p=(i-1)>>1;if(queue[p].f<=node.f)break;
+   queue[i]=queue[p];i=p
+  }
+  queue[i]=node
+ }
+ function pop(){
+  const first=queue[0],tail=queue.pop();
+  if(queue.length){
+   let i=0;
+   while(2*i+1<queue.length){
+    let j=2*i+1;
+    if(j+1<queue.length&&queue[j+1].f<queue[j].f)j++;
+    if(queue[j].f>=tail.f)break;
+    queue[i]=queue[j];i=j
+   }
+   queue[i]=tail
+  }
+  return first
+ }
+ function free(x,y,dx,dy){
+  const dd=dx*dx+dy*dy;
+  for(const [ox,oy,rr] of objects){
+   const t=Math.max(0,Math.min(1,((ox-x)*dx+(oy-y)*dy)/dd));
+   if((x+t*dx-ox)**2+(y+t*dy-oy)**2<=rr)return false
+  }
+  return true
+ }
+ push({x:sx,y:sy,i:0,j:0,g:0,f:0,key:0});cost.set(0,0);
+ while(queue.length){
+  let n=pop();if(closed.has(n.key))continue;closed.add(n.key);
+  if(Math.hypot(n.x-gx,n.y-gy)<goal){
+   const points=[],length=n.g;
+   while(n){points.push([n.x,n.y]);n=n.prev}
+   return {points:points.reverse(),length}
+  }
+  for(let di=-1;di<=1;di++)for(let dj=-1;dj<=1;dj++){
+   const i=n.i+di,j=n.j+dj,key=i+256*j;
+   if(closed.has(key))continue;
+   const x=sx+i*step,y=sy+j*step;
+   if(Math.min(x,y,6-x,4-y)<=radius)continue;
+   const g=n.g+step*Math.hypot(di,dj);
+   if(cost.get(key)<=g||!free(n.x,n.y,x-n.x,y-n.y))continue;
+   cost.set(key,g);
+   push({i,j,x,y,key,g,f:g+Math.max(0,Math.hypot(gx-x,gy-y)-goal),prev:n})
+  }
+ }
+ return null
+}
+let best=null,reference=null,goals=0;
+function startRoutes(map){
+ best=null;goals=0;reference=map?gridRoute(map):null;
+ $('clean').checked=false;
+ updateRoutes()
+}
+function finishRoute(i,t){
+ const points=[trainingMap.pose.slice(0,2),...tracks[i]];
+ let length=0;
+ for(let j=1;j<points.length;j++)length+=Math.hypot(points[j][0]-points[j-1][0],points[j][1]-points[j-1][1]);
+ goals++;
+ if(!best||length<best.length)best={points,length,robot:i+1,seconds:t/10,update:epoch};
+ updateRoutes()
+}
+function updateRoutes(){
+ text('bestLength',best?best.length.toFixed(3)+' m':'Waiting for goal');
+ text('aLength',reference?reference.length.toFixed(3)+' m':'No grid route');
+ let gap=best&&reference?100*(best.length/reference.length-1):null;
+ text('gap',gap===null?'—':(gap>0?'+':'')+gap.toFixed(1)+'%');
+ text('record',best?'Robot '+best.robot+' · '+best.seconds.toFixed(1)+' s · Finished in batch '+best.update+' · '+goals+' goals':'Only successful training episodes count.');
+}
+function paintRoutes(c){
+ function stroke(route,color,dash,width){
+  if(!route)return;
+  c.beginPath();for(let p of route.points)c.lineTo(...p);
+  c.lineJoin='round';c.setLineDash(dash);c.lineWidth=width;c.strokeStyle=color;c.stroke()
+ }
+ c.save();
+ if($('showBest').checked)stroke(best,'#ffae59',[],.034);
+ if($('showGrid').checked)stroke(reference,'#d5b0ff',[.068,.048],.022);
+ c.restore()
+}
+for(const id of ['clean','showBest','showGrid'])$(id).onchange=()=>{if(last)render(last)};
+
+let tracks=[],flashes=[];
+function recordFleet(robots){
+ if(!robots)return;
+ robots.forEach(([x,y,a,t,,event],i)=>{
+  if(t===1||!tracks[i])tracks[i]=[];
+  tracks[i].push([x,y]);
+  if(event===1)finishRoute(i,t);
+  if(event)flashes.push({x,y,event,life:6})
+ });
+ flashes=flashes.filter(f=>--f.life>0)
+}
+function render(frame){
+ last=frame;
+ const robots=frame[9],selected=Math.max(0,Math.min(63,(Number($('focus').value)||1)-1|0));
+ const compare=!!robots||!!(trainingMap&&frame===trainLast);
+ $('routes').hidden=!compare;
+ $('fleetPanel').hidden=!robots;
+ let [x,y,a,gx,gy,obs,t,r,status]=frame,c=$('arena').getContext('2d');
+ let path=trajectory;
+ if(robots){
+  const row=robots[selected];
+  [x,y,a,t,r]=row;
+  status=['Exploring','Goal','Collision','Timeout'][row[5]];
+  path=tracks[selected]||[];
+  text('view',($('all').checked?'64 robots':'Solo')+' · Following '+String(selected+1).padStart(2,'0'));
+  text('spread',robots.filter(q=>q[5]===0).length+' moving');
+ }
+ c.setTransform(160,0,0,-160,0,640);c.clearRect(0,0,6,4);
+ function line(x,y,X,Y,col,width=.005){c.beginPath();c.moveTo(x,y);c.lineTo(X,Y);c.strokeStyle=col;c.lineWidth=width;c.stroke()}
+ function disk(x,y,r,col){c.beginPath();c.arc(x,y,r,0,Math.PI*2);c.fillStyle=col;c.fill()}
+ for(let i=0;i<=12;i++){line(i/2,0,i/2,4,'#213646');line(0,i/2,6,i/2,'#213646')}
+ for(let [X,Y,R] of obs){disk(X,Y,R,'#7895ad');disk(X,Y,R-.015,'#344c61')}
+ disk(gx,gy,.22,'#fec76240');disk(gx,gy,.11,'#fec762');disk(gx,gy,.055,'#122638');
+ if(compare&&$('clean').checked){
+  paintRoutes(c);disk(trainingMap.pose[0],trainingMap.pose[1],.06,'#6de2c4');
+  text('clock','Start · mint dot');text('reward','Goal · gold circle');text('state','Route comparison');return
+ }
+ if($('rays').checked)for(let j=0;j<36;j++){
+  let angle=a+j*Math.PI/18,u=Math.cos(angle),v=Math.sin(angle),d=Math.min(3,(u>=0?6-x:-x)/u,(v>=0?4-y:-y)/v);
+  for(let [X,Y,R] of obs){let b=(X-x)*u+(Y-y)*v,q=R*R-((X-x)*v-(Y-y)*u)**2;if(b>0&&q>=0)d=Math.min(d,b-Math.sqrt(q))}
+  line(x,y,x+d*u,y+d*v,'#61c2ff55');if(d<3)disk(x+d*u,y+d*v,.014,'#89d5f7')
+ }
+ if(robots&&$('all').checked){
+  robots.forEach(([u,v,heading,age,ret,event],i)=>{
+   if(i===selected)return;
+   const tail=tracks[i]||[];
+   if($('tails').checked&&tail.length>1){
+    c.beginPath();for(let j=Math.max(0,tail.length-10);j<tail.length;j++)c.lineTo(...tail[j]);
+    c.lineWidth=.009;c.strokeStyle='#74bbff48';c.stroke()
+   }
+   const color=['#83caffaa','#ffca75','#ff837d','#d3adff'][event];
+   disk(u,v,.048,color);
+   line(u,v,u+.069*Math.cos(heading),v+.069*Math.sin(heading),'#e6f7ffbb',.012)
+  });
+  for(const f of flashes){
+   c.beginPath();c.arc(f.x,f.y,.17-.015*f.life,0,Math.PI*2);
+   c.lineWidth=.014;c.strokeStyle=['','#ffca75','#ff837d','#d3adff'][f.event];c.stroke()
+  }
+ }
+ for(let i=1;i<path.length;i++)line(...path[i-1],...path[i],'#6de2c4',.022);
+ if(compare)paintRoutes(c);
+ c.save();c.translate(x,y);c.rotate(a);disk(0,0,.125,status==='Collision'?'#ff806b':'#6de2c4');c.fillStyle='#061626';for(let dy of [-.11,.07])c.fillRect(-.065,dy,.13,.04);disk(.084,0,.025,'white');disk(0,0,.04,'#124254');c.restore();
+ text('clock','Episode time '+(t/10).toFixed(1)+' s');text('reward','Return '+r.toFixed(1));text('state',status)
+}
+function chart(){
+ let c=$('chart').getContext('2d');c.clearRect(0,0,560,280);c.font='17px system-ui';
+ let low=Math.min(-50,...history.map(p=>p[1])),high=Math.max(150,...history.map(p=>p[1]));
+ for(let i=0;i<=4;i++){let y=20+i*54;c.fillStyle='#a2baca';c.fillText(100-i*25+'%',0,y+6);c.fillText(Math.round(high-i*(high-low)/4),510,y+6);c.fillStyle='#2b4656';c.fillRect(55,y,445,1)}
+ let max=Math.max(10,epoch);c.fillStyle='#a2baca';c.fillText('0',55,268);c.fillText('Update '+max,397,268);
+ for(let j of [1,2]){c.beginPath();c.strokeStyle=j===1?'#ffca75':'#6de2c4';c.lineWidth=3;
+ for(let p of history)c.lineTo(55+445*p[0]/max,236-216*(j===1?(p[1]-low)/(high-low):p[2]));c.stroke()}
+}
+let tests=[];
+async function request(fn){
+ busy=true;controls();
+ try{await fn()}catch(e){mode='idle';text('msg',e.message+' Check the Python console.')}
+ finally{busy=false;controls()}
+}
+let trainingMap=null;
+function fresh(fixed=null,warm=false){
+ return request(async()=>{
+ let config={layout:fixed};
+ if(warm)config.from_epoch=+$('slider').value;
+ let d=await api('reset',config);if(!d.fleet)throw Error('Old server. Relaunch Live.cmd for custom maps.');leaveEditor();tracks=[];flashes=[];trainTrail=[];elapsed=0;trainingMap=fixed;startRoutes(fixed);
+ $('source').selectedIndex=0;
+ text('active',fixed?'Training · fixed map':'Training · random maps');
+ text('reset',fixed?'Return to random maps':'Reset brain');
+ token=d.token;limit=d.limit;epoch=0;frames=[];tests=[];mode='idle';history=[];trajectory=[];trainLast=d.first;
+ $('slider').max=0;$('slider').value=0;text('chosen','Update 0');text('update','Update 0');
+ for(let id of ['episodes','steps'])text(id,'0');for(let id of ['wins','hits'])text(id,'—');
+ text('mean','Mean return');text('view','Training robot 01');text('msg','Start training to watch one of 64 robots explore. Gold marks the goal.');
+ render(trainLast);chart();
+ if(fixed){
+  $('map').selectedIndex=5;mode='train';
+  text('view','Your map · Robot 01');
+  text('msg','Robots share a starting pose and policy. Blue markers show independent runs. Only the selected robot shows its scan.')
+ }
+ })
+}
+function batch(){
+ return request(async()=>{
+ let d=await api('step');epoch=d.epoch;frames=d.frames;if(trainingMap)for(let f of frames)f[5]=trainingMap.obs;
+ text('update','Update '+epoch+' / '+limit);text('episodes',d.count);text('steps',d.steps.toLocaleString());
+ $('slider').max=epoch;$('slider').value=epoch;$('slider').oninput();
+ if(d.stats){
+ let [avg,win,hit]=d.stats;history.push([epoch,avg,win]);text('wins',Math.round(100*win)+'%');text('hits',Math.round(100*hit)+'%');text('mean','Mean return '+avg.toFixed(1))
+ }
+ chart()
+ })
+}
+$('slider').oninput=()=>text('chosen','Update '+$('slider').value);
+$('reset').onclick=()=>{if(!epoch||confirm('Discard this session and all its checkpoints?'))fresh()};
+$('start').onclick=()=>{
+ if(mode==='test'||mode==='train'){mode='idle';text('msg','Paused. Resume or test any available checkpoint.')}
+ else{leaveEditor();mode='train';trajectory=trainTrail;render(trainLast);text('view',trainingMap?'Your map · Robot 01':'Training robot 01');text('msg',trainingMap?'Resumed on the original training layout. Edits only apply to a new run.':'Exploration is on. Each new episode starts on a different map.')}
+ controls()
+};
+let layout={pose:[.5,2,0,5.5,2],groups:[]},undo=[],editing=false,anchor=null,down=null,imported=null;
+try{const saved=JSON.parse(localStorage.getItem('nav-v3-map'));if(saved?.groups&&saved?.pose)layout=saved}catch{}
+const arena=$('arena');
+function leaveEditor(){
+ editing=false;anchor=down=null;$('tools').hidden=true;arena.style.cursor='';arena.style.touchAction='';
+}
+function preview(point){
+ let [x,y,a,gx,gy]=layout.pose;
+ render([x,y,a,gx,gy,layout.groups.flat(),0,0,'Editing']);
+ if(anchor){
+  let c=arena.getContext('2d');c.fillStyle='#ffca75';c.beginPath();c.arc(...anchor,.06,0,7);c.fill();
+  if(point){c.beginPath();c.moveTo(...anchor);c.lineTo(...point);c.lineWidth=.15;c.strokeStyle='#a4b9cb99';c.stroke()}
+ }
+}
+function editor(){
+ mode='idle';editing=true;trajectory=[];anchor=down=null;elapsed=0;
+ $('map').selectedIndex=5;$('tools').hidden=false;arena.style.cursor='crosshair';arena.style.touchAction='none';
+ text('view','Custom map');text('msg','Draw your layout, then choose Train on this map. Training is paused.');
+ preview();controls()
+}
+$('edit').onclick=editor;
+$('map').onchange=()=>{if($('map').selectedIndex===5&&!busy)editor();else if(editing){leaveEditor();text('msg','Press Test run to load the selected map.')}};
+$('tool').onchange=()=>{anchor=down=null;preview()};
+function commit(next){
+ let [x,y,a,gx,gy]=next.pose,obs=next.groups.flat();
+ let blocked=(X,Y,r)=>Math.min(X,Y,6-X,4-Y)<=r||obs.some(([u,v,R])=>Math.hypot(X-u,Y-v)<=r+R);
+ if(blocked(x,y,.12)||blocked(gx,gy,.22)||Math.hypot(x-gx,y-gy)<.35||obs.length>500){
+  text('msg',obs.length>500?'Map full. Erase an item first.':'Leave space around the start and goal.');preview();return
+ }
+ undo.push(layout);if(undo.length>50)undo.shift();layout=next;persist()
+}
+function persist(){
+ try{localStorage.setItem('nav-v3-map',JSON.stringify(layout))}catch{}
+ text('msg','Train on this map starts a new run. Test custom map evaluates without learning.');preview()
+}
+$('undo').onclick=()=>{anchor=null;if(undo.length)layout=undo.pop();persist()};
+$('clear').onclick=()=>{anchor=null;commit({pose:layout.pose.slice(),groups:[]})};
+function coords(e){
+ let r=arena.getBoundingClientRect();
+ return [Math.min(6,Math.max(0,6*(e.clientX-r.left)/r.width)),Math.min(4,Math.max(0,4*(1-(e.clientY-r.top)/r.height)))]
+}
+arena.onpointerdown=e=>{
+ if(!editing||busy)return;
+ arena.setPointerCapture(e.pointerId);down=coords(e);
+ if(!$('tool').selectedIndex&&!anchor)anchor=down
+};
+arena.onpointermove=e=>{if(editing&&anchor)preview(coords(e))};
+arena.onpointercancel=()=>{anchor=down=null;if(editing)preview()};
+arena.onpointerup=e=>{
+ if(!editing||!down)return;
+ let [x,y]=coords(e),next=structuredClone(layout),p=next.pose,g=next.groups;
+ down=null;
+ switch($('tool').selectedIndex){
+ case 0:{
+  if(!anchor)return;
+  let [a,b]=anchor,d=Math.hypot(x-a,y-b);
+  if(d<.06){preview();text('msg','Click the other end of the wall.');return}
+  let n=Math.ceil(d/.07);anchor=null;
+  g.push(Array.from({length:n+1},(_,j)=>[a+(x-a)*j/n,b+(y-b)*j/n,.085]));break
+ }
+ case 1:g.push([[x,y,.3]]);break;
+ case 2:p[0]=x;p[1]=y;break;
+ case 3:p[3]=x;p[4]=y;break;
+ case 4:p[2]=Math.atan2(y-p[1],x-p[0]);break;
+ case 5:{
+  let i=g.findLastIndex(group=>group.some(([a,b,r])=>Math.hypot(x-a,y-b)<r+.04));
+  if(i<0)return;g.splice(i,1);break
+ }
+ }
+ commit(next)
+};
+$('import').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+ try{
+  const file=$('file').files[0],data=JSON.parse(await file.text());
+  if(!Array.isArray(data.weights)||data.weights.length!==3||!data.weights.every((m,i)=>
+    Array.isArray(m)&&m.length===[15,32,32][i]&&m.every(row=>Array.isArray(row)&&row.length===[32,32,2][i]&&row.every(Number.isFinite))))throw Error();
+  imported=data.weights;$('source').options[1]=new Option(file.name);$('source').selectedIndex=1;
+  text('msg','Loaded '+file.name+' for testing only.')
+ }catch{text('msg','Select a V3 weights JSON file.')}
+ $('file').value=''
+};
+function runTest(){
+ let ep=+$('slider').value,map=$('map').selectedIndex,custom=map===5;
+ let scene=custom?{pose:layout.pose,obs:layout.groups.flat()}:null;
+ let weights=$('source').selectedIndex===1?imported:null;
+ leaveEditor();mode='idle';elapsed=0;text('msg','Simulating the selected checkpoint…');
+ request(async()=>{
+  tests=await api('test',{epoch:ep,map,layout:scene,weights});
+  if(custom)for(let f of tests)f[5]=scene.obs;
+  trajectory=[];mode='test';text('view',(custom?'Custom map':'Map '+(map+1))+' · '+(weights?'Saved weights':'Update '+ep));
+  text('msg','Frozen policy test. The robot receives no map or route. Training is paused.')
+ })
+}
+$('trainMap').onclick=()=>{
+ if(anchor){text('msg','Finish the wall before training.');return}
+ const warm=$('init').selectedIndex===1;
+ if(epoch&&!confirm('Replace the current run and its checkpoints? '+(warm?'Update '+$('slider').value+' becomes the starting policy.':'The policy will start from scratch.')))return;
+ fresh(structuredClone({pose:layout.pose,obs:layout.groups.flat()}),warm)
+};
+$('custom').onclick=()=>{$('map').selectedIndex=5;runTest()};
+$('test').onclick=runTest;
+$('save').onclick=()=>request(async()=>{
+ let ep=+$('slider').value,weights=await api('weights',{epoch:ep});
+ let a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({epoch:ep,weights})],{type:'application/json'}));
+ a.download='ppo-'+ep+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+});
+for(let id of ['all','tails','focus'])$(id).onchange=()=>{
+ $('focus').value=Math.min(64,Math.max(1,Math.floor(Number($('focus').value)||1)));
+ if(last)render(last)
+};
+$('rays').onchange=()=>{if(last)render(last)};
+function advance(dt){
+ if(busy||mode==='idle')return;
+ let training=mode==='train',queue=training?frames:tests;
+ if(!queue.length&&training){elapsed=0;batch();return}
+ elapsed+=dt*Number($('speed').value);
+ while(elapsed>=100&&queue.length){
+  elapsed-=100;let f=queue.shift();if(training)recordFleet(f[9]);if(f[6]===1)trajectory=[];
+  trajectory.push([f[0],f[1]]);if(training){trainTrail=trajectory;trainLast=f}
+  if(!queue.length||elapsed<100||f[8]==='Collision'||f[8]==='Goal')render(f);
+  if(!f[9]&&(f[8]==='Collision'||f[8]==='Goal')){elapsed=-Math.min(1800,180*Number($('speed').value));break}
+ }
+ if(!queue.length&&(!training||epoch===limit)){mode='idle';text('msg',training?'Training complete. Compare checkpoints below.':'Test complete. Choose another checkpoint or resume training.');controls()}
+}
+let prev=performance.now();
+function loop(now){advance(Math.min(100,now-prev));prev=now;requestAnimationFrame(loop)}
+fresh();requestAnimationFrame(loop)
+</script></html>
+
