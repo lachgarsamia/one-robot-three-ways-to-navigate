@@ -1,9 +1,0 @@
-obstacles,policy,goals,collisions,timeouts,mean_goal_seconds
-0,Initial,100,0,0,13.61
-0,PPO,100,0,0,11.67
-1,Initial,1,99,0,15.0
-1,PPO,99,1,0,12.08
-4,Initial,0,100,0,-
-4,PPO,95,5,0,12.53
-6,Initial,0,100,0,-
-6,PPO,89,11,0,12.79
