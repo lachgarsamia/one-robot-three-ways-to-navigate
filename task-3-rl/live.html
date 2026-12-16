@@ -13,6 +13,8 @@ p,label,span{color:#acc3d1}b{font-size:19px}strong{color:#6de2c4}p{margin:10px 0
 .metrics{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:18px 0}.metrics b{display:block;font-size:26px}
 #slider{flex:1;min-width:120px}footer .row{margin-top:12px}#msg{color:#f6c475}#chart{margin-top:12px}
 @media(max-width:850px){main{grid-template-columns:1fr}body{padding:14px}aside,article{padding:14px}}
+#race{width:min(1180px,96vw);background:#102331;color:#edf8ff;border:1px solid #40637c;border-radius:18px;padding:20px}
+#race::backdrop{background:#020910de}#raceMap{margin:auto;border-radius:10px}#racePlay,#replay{background:#69e3c7;color:#08242a;font-weight:700}
 </style>
 <header><div><small>TASK 03 &nbsp; / &nbsp; NAVIGATION LAB</small><h1>Watch the robot learn</h1></div>
 <nav><select id="speed" aria-label="Simulation speed"><option value="1">1× speed</option><option selected value="6">6× speed</option><option value="24">24× speed</option><option value="120">120× speed</option></select><button id="reset">Reset brain</button><button id="start" disabled>Start training</button></nav></header>
@@ -27,7 +29,7 @@ p,label,span{color:#acc3d1}b{font-size:19px}strong{color:#6de2c4}p{margin:10px 0
 <label style="color:#d5b0ff"><input id="showGrid" type="checkbox" checked> ┄ A* grid<br><b id="aLength">—</b></label>
 <div><span>Length vs A*</span><br><b id="gap">—</b></div>
 <label><input type="checkbox" id="clean"> Routes only</label></div>
-<p id="record"></p>
+<div class="row"><p id="record"></p><button id="replay" disabled>Replay both paths</button></div>
 <details><summary style="color:#abc3d1;cursor:pointer">How to read the comparison</summary>
 <p>Orange is the shortest successful drive so far, including exploration. Violet is the shortest route on a 5 cm, eight-direction grid. A* sees the whole map. The robot does not. Both use a 12 cm robot radius and a 22 cm goal region. A negative gap is possible because the robot can move off-grid. No grid route means A* could not find a path at this resolution.</p></details></div>
 <canvas id="arena" width="960" height="640"></canvas>
@@ -45,6 +47,17 @@ p,label,span{color:#acc3d1}b{font-size:19px}strong{color:#6de2c4}p{margin:10px 0
 <footer><div class="row"><b>Test a checkpoint</b><span>Same map, no exploration noise</span></div>
 <div class="row"><select id="map" aria-label="Test map"><option>Map 1</option><option>Map 2</option><option>Map 3</option><option>Map 4</option><option>Map 5</option><option>Custom map</option></select><input aria-label="Checkpoint" id="slider" type="range" min="0" max="0" value="0"><strong id="chosen">Update 0</strong><button id="test">Test run</button><button id="save">Save weights</button></div>
 <p>Testing pauses training. Compare update 0 with a later checkpoint. Resume to keep learning. Reloading starts a fresh session.</p><div class="row"><label>Test policy <select id="source"><option>Checkpoint slider</option></select></label><button id="import">Load saved weights</button><input type="file" accept=".json" hidden id="file"></div></footer>
+<dialog id="race" aria-label="Route replay">
+<div class="row"><div><small>FROZEN TRAINING RUN</small><br><b id="raceTitle"></b></div><button id="exitRace">Back to training</button></div>
+<div class="row" style="margin:12px 0"><b id="orange" style="color:#ffae59"></b><b id="violet" style="color:#d5b0ff"></b></div>
+<canvas id="raceMap" width="1440" height="480"></canvas>
+<div class="row" style="margin:12px 0"><button id="racePlay">Pause</button><button id="raceReset">Restart</button>
+<input id="raceTime" type="range" min="0" max="10000" value="0" aria-label="Replay position" style="flex:1;min-width:95px"><span id="stamp"></span></div>
+<div class="row"><select id="timing" aria-label="Timing"><option>Equal speed</option><option>Recorded robot timing</option></select>
+<select id="rate" aria-label="Replay speed"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option></select>
+<label><input type="checkbox" id="overlay"> Overlay paths</label></div>
+<p id="raceNote"></p>
+</dialog>
 <script>
 const $=id=>document.getElementById(id), text=(id,v)=>$(id).textContent=v;
 let token,limit,epoch=0,mode='idle',busy=false,frames=[],trajectory=[],history=[],last,trainTrail=[],trainLast,elapsed=0;
@@ -53,7 +66,11 @@ async function api(path,data={}){
  if(!res.ok)throw Error(res.status===409?'Another tab started a session. Reload to reconnect.':'Training server error');
  return res.json()
 }
+function replayReady(){
+ $('replay').disabled=busy||!best||!reference
+}
 function controls(){
+ replayReady();
  for(let k of ['reset','test','start','save','edit','custom','import','trainMap','init'])$(k).disabled=busy;
  $('start').disabled=busy||(epoch===limit&&!frames.length&&mode!=='test');
  text('start',mode==='train'?'Pause':mode==='test'?'Stop test':epoch===limit&&!frames.length?'Completed':epoch?'Resume':'Start training');
@@ -130,6 +147,7 @@ function finishRoute(i,t){
  updateRoutes()
 }
 function updateRoutes(){
+ replayReady();
  text('bestLength',best?best.length.toFixed(3)+' m':'Waiting for goal');
  text('aLength',reference?reference.length.toFixed(3)+' m':'No grid route');
  let gap=best&&reference?100*(best.length/reference.length-1):null;
@@ -148,6 +166,87 @@ function paintRoutes(c){
  c.restore()
 }
 for(const id of ['clean','showBest','showGrid'])$(id).onchange=()=>{if(last)render(last)};
+
+let race=null;
+function timeline(route,recorded){
+ const times=[0],meters=[0];
+ for(let i=1;i<route.points.length;i++){
+  const [x,y]=route.points[i], [a,b]=route.points[i-1];
+  meters.push(meters[i-1]+Math.hypot(x-a,y-b));
+  times.push(recorded?i*.1:meters[i]/.4)
+ }
+ return {points:route.points,times,meters,end:times.at(-1)}
+}
+function sampleRoute(track,t){
+ let i=1;
+ while(i<track.times.length-1&&track.times[i]<t)i++;
+ const a=track.points[i-1],b=track.points[i],span=track.times[i]-track.times[i-1];
+ const f=span?Math.min(1,Math.max(0,(t-track.times[i-1])/span)):1;
+ return {i,x:a[0]+f*(b[0]-a[0]),y:a[1]+f*(b[1]-a[1]),
+  d:track.meters[i-1]+f*(track.meters[i]-track.meters[i-1]),done:t>=track.end}
+}
+function restartRace(){
+ const recorded=$('timing').selectedIndex===1;
+ const rl=timeline(best,recorded),grid=timeline(reference,false);
+ race={rl,grid,t:0,end:Math.max(rl.end,grid.end),playing:true};
+ text('raceTitle','Robot '+best.robot+' vs A* · Recorded drive '+best.seconds.toFixed(1)+' s');
+ text('raceNote',(recorded?'Orange uses the original 0.1 s samples. Violet moves at an assumed 0.40 m/s.':'Both markers move at 0.40 m/s to compare route length.')+' A* plans geometry only. Its arrival time is simulated. Training is paused.');
+ drawRace()
+}
+function drawRace(){
+ const canvas=$('raceMap'),overlay=$('overlay').checked,c=canvas.getContext('2d');
+ const width=overlay?720:1440;if(canvas.width!==width)canvas.width=width;
+ canvas.style.maxWidth=overlay?'min(100%, 77vh)':'100%';
+ const [sx,sy,,gx,gy]=trainingMap.pose;
+ function board(offset){
+  c.setTransform(120,0,0,-120,offset,480);
+  c.fillStyle='#091a27';c.fillRect(0,0,6,4);
+  c.strokeStyle='#203a4b';c.lineWidth=.006;c.beginPath();
+  for(let j=0;j<=12;j++){c.moveTo(j/2,0);c.lineTo(j/2,4)}
+  for(let j=0;j<=8;j++){c.moveTo(0,j/2);c.lineTo(6,j/2)}
+  c.stroke();
+  for(const [x,y,r] of trainingMap.obs)disk(x,y,r,'#49677d');
+  disk(sx,sy,.075,'#6de2c4');disk(gx,gy,.22,'#ffcb7344');disk(gx,gy,.085,'#ffcb73')
+ }
+ function disk(x,y,r,col){c.fillStyle=col;c.beginPath();c.arc(x,y,r,0,7);c.fill()}
+ function paint(track,color,id,name){
+  const pos=sampleRoute(track,race.t);
+  c.lineJoin='round';c.strokeStyle=color+'52';c.lineWidth=.023;c.beginPath();
+  for(const p of track.points)c.lineTo(...p);c.stroke();
+  c.beginPath();for(let i=0;i<pos.i;i++)c.lineTo(...track.points[i]);
+  c.lineTo(pos.x,pos.y);c.lineWidth=.036;c.strokeStyle=color;
+  if(id==='violet')c.setLineDash([.065,.04]);c.stroke();c.setLineDash([]);
+  if(id==='violet'&&overlay){c.beginPath();c.arc(pos.x,pos.y,.143,0,7);c.stroke()}
+  else{disk(pos.x,pos.y,.115,'#081827');disk(pos.x,pos.y,.09,color);disk(pos.x,pos.y,.036,'#081827')}
+  text(id,name+' · '+pos.d.toFixed(2)+' / '+track.meters.at(-1).toFixed(2)+' m'+(pos.done?' · Arrived':''))
+ }
+ board(0);paint(race.rl,'#ffae59','orange','Best RL');
+ if(!overlay)board(720);
+ paint(race.grid,'#d5b0ff','violet','A* grid');
+ $('raceTime').value=Math.round(10000*race.t/race.end);
+ text('stamp',race.t.toFixed(2)+' / '+race.end.toFixed(2)+' s');
+ text('racePlay',race.playing?'Pause':race.t>=race.end?'Replay':'Play')
+}
+$('replay').onclick=()=>{
+ if(!best||!reference||busy)return;
+ mode='idle';controls();text('msg','Training paused. Resume to continue this run.');
+ $('race').showModal();restartRace()
+};
+$('race').onclose=()=>{race=null};
+$('exitRace').onclick=()=>$('race').close();
+$('raceReset').onclick=$('timing').onchange=restartRace;
+$('overlay').onchange=drawRace;
+$('raceTime').oninput=()=>{race.playing=false;race.t=race.end*(Number($('raceTime').value)/10000);drawRace()};
+$('racePlay').onclick=()=>{
+ if(race.t>=race.end)race.t=0;
+ race.playing=!race.playing;drawRace()
+};
+function advanceRace(dt){
+ if(!race||!race.playing)return;
+ race.t=Math.min(race.end,race.t+dt*.001*Number($('rate').value));
+ if(race.t>=race.end)race.playing=false;
+ drawRace()
+}
 
 let tracks=[],flashes=[];
 function recordFleet(robots){
@@ -379,6 +478,7 @@ for(let id of ['all','tails','focus'])$(id).onchange=()=>{
 };
 $('rays').onchange=()=>{if(last)render(last)};
 function advance(dt){
+ if(race){advanceRace(dt);return}
  if(busy||mode==='idle')return;
  let training=mode==='train',queue=training?frames:tests;
  if(!queue.length&&training){elapsed=0;batch();return}
